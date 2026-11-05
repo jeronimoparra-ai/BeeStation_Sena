@@ -242,15 +242,23 @@ function resolverColmenaPorToken(string $token): ?array {
  * @param string|null $identificador MAC del nodo o token recibido
  */
 function registrarIntentoVinculacion(?string $identificador, ?string $ip, string $resultado): void {
-    if ($resultado === 'ok') {
+    // La trazabilidad NUNCA debe tumbar la operación principal (alta,
+    // ingesta o validación). Si la tabla no admite el valor —por ejemplo,
+    // un ENUM sin esa etiqueta en una instalación antigua— se anota en el
+    // log del servidor y se continúa.
+    if ($resultado === 'ok' || $resultado === 'alta_ok') {
         return;
     }
-    $pdo = getPDO();
-    $stmt = $pdo->prepare("
-        INSERT INTO intento_vinculacion (token_recibido, ip_origen, resultado) 
-        VALUES (?, ?, ?)
-    ");
-    $stmt->execute([$identificador ?? '', $ip, $resultado]);
+    try {
+        $pdo = getPDO();
+        $stmt = $pdo->prepare("
+            INSERT INTO intento_vinculacion (token_recibido, ip_origen, resultado) 
+            VALUES (?, ?, ?)
+        ");
+        $stmt->execute([$identificador ?? '', $ip, mb_substr($resultado, 0, 40)]);
+    } catch (Throwable $e) {
+        error_log('BeeStation: no se pudo registrar intento_vinculacion: ' . $e->getMessage());
+    }
 }
 
 /**

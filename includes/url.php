@@ -227,6 +227,20 @@ if (!function_exists('bee_config_app')) {
     }
 
     /**
+     * ¿Es una dirección IPv4 privada (RFC 1918) o de bucle local?
+     */
+    function bee_ip_privada(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+            return false;
+        }
+        return preg_match(
+            '/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|127\.)/',
+            $ip
+        ) === 1;
+    }
+
+    /**
      * Origen canónico efectivo.
      *
      * @return array{origen:?string,fuente:string,motivo:string}
@@ -247,6 +261,21 @@ if (!function_exists('bee_config_app')) {
         if ($configurada !== '') {
             // Había configuración pero se rechazó: no se cae a la petición.
             return ['origen' => null, 'fuente' => 'configurada', 'motivo' => $validacion['motivo']];
+        }
+
+        // Sin APP_URL: si la petición llegó por una dirección privada, se
+        // deriva del propio servidor. Se usa SERVER_ADDR (no Host) para que
+        // el valor no dependa de una cabecera del cliente.
+        $ipServidor = trim((string) ($_SERVER['SERVER_ADDR'] ?? ''));
+        if (bee_ip_privada($ipServidor)) {
+            $esquema = bee_peticion_es_https() ? 'https' : 'http';
+            $puerto = (int) ($_SERVER['SERVER_PORT'] ?? 0);
+            $sufijo = ($puerto > 0 && $puerto !== 80 && $puerto !== 443) ? ':' . $puerto : '';
+            return [
+                'origen' => $esquema . '://' . $ipServidor . $sufijo,
+                'fuente' => 'servidor',
+                'motivo' => 'red_local',
+            ];
         }
 
         // Sin APP_URL: sólo se deriva en desarrollo local.

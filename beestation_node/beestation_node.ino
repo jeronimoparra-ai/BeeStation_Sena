@@ -5,6 +5,7 @@
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <time.h>            // NTP + hora real para los registros de la microSD
+#include <sys/time.h>        // settimeofday: hora tomada del servidor sin NTP
 #include <esp_system.h>      // esp_random para nonces criptográficos
   #include <mbedtls/sha256.h>  // SHA-256: hash del cuerpo de la petición
   #include "util_hex.h"         // hexadecimal (mayusculas / minusculas)
@@ -23,8 +24,8 @@
 #include "acustica.h"        // Frecuencia dominante del micrófono (Hz)
 
 // ── VERSIÓN DEL FIRMWARE ──────────────────────────────────────
-#define FIRMWARE_VERSION "3.2.1"
-#define FIRMWARE_DATE    "2026-10-23"
+#define FIRMWARE_VERSION "3.2.2"
+#define FIRMWARE_DATE    "2026-11-05"
 
 // ── DEFINICIÓN DE PINES FÍSICOS (Según tu Plano Eléctrico) ────
 // Bus I2C (compartido por BME280 y BH1750)
@@ -64,7 +65,10 @@ bool sdActivo      = false;
 // clave ECDSA, que vive en la NVS (ver identidad_ecdsa.h).
 String ssidGuardado  = "";
 String passGuardado  = "";
-String hostGuardado  = ""; // IP de tu PC o dominio web dinámico
+String hostGuardado  = ""; // IP, host o URL base del servidor
+String rutaBaseGuardada = "/BeeStation_Sena"; // ruta del backend (configurable)
+int    fallosServidor   = 0;                  // fallos seguidos de conexión
+unsigned long ultimoRefrescoAlta = 0;         // refresco del código pendiente
 
 // ── Flag de modo de operación ─────────────────────────────────
 bool modoPortalCautivo = false;
@@ -203,10 +207,83 @@ bool identFirmarCabeceras(HTTPClient& http, const String& url, const String& cue
   return true;
 }
 
-// Base del backend en la LAN: http://<ip>/BeeStation_Sena
+// Ruta del backend dentro del host. Vacía si se despliega en la raíz.
+String rutaBackend() {
+  if (rutaBaseGuardada.length() == 0 || rutaBaseGuardada == "/") return "";
+  return rutaBaseGuardada;
+}
+
+// Base del backend. Acepta una IP/host ("192.168.1.7") o una URL ya
+// completa ("https://midominio.com/BeeStation_Sena"), de modo que el mismo
+// firmware sirve en LAN, en un subdirectorio o en un dominio público.
 String baseServidor() {
-  String ip = hostGuardado.length() > 0 ? hostGuardado : WiFi.gatewayIP().toString();
-  return "http://" + ip + "/BeeStation_Sena";
+  String h = hostGuardado.length() > 0 ? hostGuardado : WiFi.gatewayIP().toString();
+  // Una URL completa con esquema es autoritativa: se usa tal cual, con o
+  // sin ruta. Un host suelto recibe la ruta por defecto del backend.
+  bool explicita = h.startsWith("http://") || h.startsWith("https://");
+  String base = explicita ? h : "http://" + h;
+  while (base.endsWith("/")) base.remove(base.length() - 1);
+  if (!explicita) base += rutaBackend();
+  return base;
+}
+
+// URL absoluta de un endpoint del backend ("/api/enroll.php", ...).
+String urlBackend(const String& ruta) {
+  return baseServidor() + ruta;
+}
+
+// Convierte la cabecera HTTP "Date: Wed, 05 Nov 2026 06:22:19 GMT" a epoch.
+time_t epochDesdeFecha(const String& s) {
+  static const char MESES[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  int d, y, hh, mm, ss;
+  char mes[4] = {0};
+  int coma = s.indexOf(',');
+  if (coma < 0) return 0;
+  if (sscanf(s.c_str() + coma + 1, " %d %3s %d %d:%d:%d", &d, mes, &y, &hh, &mm, &ss) != 6) return 0;
+  const char* p = strstr(MESES, mes);
+  if (!p) return 0;
+  int m = (int)(p - MESES) / 3 + 1;   // 1 = enero
+  if (m < 1 || m > 12 || d < 1 || d > 31) return 0;
+  // Días desde 1970-01-01 (algoritmo civil_from_days, dominio público).
+  y -= (m <= 2);
+  int era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153u * (m + (m > 2 ? -3 : 9)) + 2u) / 5u + d - 1;
+  unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+  long days = (long)era * 146097L + (long)doe - 719468L;
+  return (time_t)(days * 86400L + hh * 3600L + mm * 60L + ss);
+}
+
+// Sin NTP (red sin Internet) la firma no puede esperar: se toma la hora
+// del propio servidor BeeStation, que responde con la cabecera Date.
+bool sincronizarHoraDesdeServidor() {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  String base = baseServidor();
+  String hp = base.substring(base.indexOf("//") + 2);
+  int barra = hp.indexOf('/');
+  if (barra >= 0) hp = hp.substring(0, barra);
+  int dos = hp.indexOf(':');
+  int puerto = 80;
+  if (dos >= 0) { puerto = hp.substring(dos + 1).toInt(); hp = hp.substring(0, dos); }
+  WiFiClient c;
+  if (!c.connect(hp.c_str(), puerto, 3000)) return false;
+  c.print(String("GET ") + rutaDeUrl(base + "/api/ping.php") + " HTTP/1.0\r\nHost: " + hp +
+          "\r\nConnection: close\r\n\r\n");
+  time_t ep = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 4000 && ep == 0) {
+    if (!c.available()) { delay(5); if (!c.connected()) break; continue; }
+    String linea = c.readStringUntil('\n');
+    if (linea.startsWith("Date:")) ep = epochDesdeFecha(linea);
+    else if (linea == "\r" || linea.length() == 0) break;
+  }
+  c.stop();
+  if (ep < 1577836800) return false;
+  struct timeval tv;
+  tv.tv_sec = ep; tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
+  Serial.printf("[NTP] Hora tomada del servidor: %ld\n", (long)ep);
+  return true;
 }
 
 // Alta del nodo con prueba de posesión. Devuelve el código HTTP (<=0 error).
@@ -299,11 +376,20 @@ bool descubrirServidor();
 bool identAsegurar() {
   if (!identListo || WiFi.status() != WL_CONNECTED) return false;
 
+  // Sin reloj no se puede firmar. Si NTP no respondió (red sin Internet),
+  // se toma la hora del propio servidor BeeStation.
+  if (!horaSincronizada(time(nullptr))) {
+    if (!sincronizarHoraDesdeServidor()) {
+      Serial.println("[NTP] Sin hora todavia; se reintentara en el proximo ciclo.");
+      return false;
+    }
+  }
+
   // La identidad se registra antes de permitir telemetría. Por eso hay que
   // resolver el servidor aquí: esperar al primer envío dejaría al nodo
   // pendiente en un ciclo (el envío exige estar autorizado primero).
   if (hostGuardado.length() == 0) {
-    Serial.println("[ALTA] No hay IP fija. Buscando BeeStation en la red local...");
+    Serial.println("[ALTA] No hay servidor fijo. Buscando BeeStation en la red local...");
     if (!descubrirServidor()) {
       Serial.println("[ALTA] No se encontró el servidor. Configura su IP en el portal WiFi o por Monitor Serie.");
       return false;
@@ -311,10 +397,50 @@ bool identAsegurar() {
   }
 
   String base = baseServidor();
+
   if (!identAltaConfirmada()) {
-    if (identEnviarAlta(base) != 200) return false;
+    int code = identEnviarAlta(base);
+    if (code == 200) {
+      fallosServidor = 0;
+    } else if (code < 0) {
+      // Fallo de conexión (no un rechazo del servidor): si se repite, la
+      // IP guardada está obsoleta y hay que volver a descubrir.
+      if (++fallosServidor >= 3) {
+        fallosServidor = 0;
+        hostGuardado = "";
+        preferences.begin("beestation", false);
+        preferences.putString("host", "");
+        preferences.end();
+        Serial.println("[AUTO] La IP guardada no responde; se descarta y se busca de nuevo.");
+        descubrirServidor();
+      }
+      return false;
+    } else {
+      fallosServidor = 0;
+      return false;
+    }
   }
-  return identConsultarEstado(base);
+
+  bool ok = identConsultarEstado(base);
+  if (ok) {
+    fallosServidor = 0;
+    // Mientras siga pendiente, se refresca el código de alta para que no
+    // caduque antes de que el usuario lo introduzca en el panel.
+    if (!identAutorizado &&
+        (ultimoRefrescoAlta == 0 || millis() - ultimoRefrescoAlta > 600000UL)) {
+      identEnviarAlta(base);
+      ultimoRefrescoAlta = millis();
+    }
+  } else if (++fallosServidor >= 3 && hostGuardado.length() > 0) {
+    fallosServidor = 0;
+    hostGuardado = "";
+    preferences.begin("beestation", false);
+    preferences.putString("host", "");
+    preferences.end();
+    Serial.println("[AUTO] El servidor dejó de responder; se reintentará el descubrimiento.");
+    descubrirServidor();
+  }
+  return ok;
 }
 
 // MAC del nodo: identifica al dispositivo ante el servidor.
@@ -619,7 +745,15 @@ void setup() {
   ssidGuardado  = preferences.getString("ssid", "");
   passGuardado  = preferences.getString("password", "");
   hostGuardado  = preferences.getString("host", "");
+  rutaBaseGuardada = preferences.getString("ruta", "/BeeStation_Sena");
   preferences.end();
+
+  // Normaliza la ruta del backend: siempre empieza por "/" y nunca acaba en "/".
+  if (rutaBaseGuardada.length() == 0) rutaBaseGuardada = "/BeeStation_Sena";
+  if (!rutaBaseGuardada.startsWith("/")) rutaBaseGuardada = "/" + rutaBaseGuardada;
+  while (rutaBaseGuardada.length() > 1 && rutaBaseGuardada.endsWith("/")) {
+    rutaBaseGuardada.remove(rutaBaseGuardada.length() - 1);
+  }
 
   Serial.println("╔══════════════════════════════════════════════╗");
   Serial.println("║       CONFIGURACIÓN DE RED                  ║");
@@ -828,21 +962,14 @@ void loop() {
   Serial.printf("[ENVÍO] → %s | Temp %.1f°C · Hum %.1f%% · Peso %.2f kg · Luz %.1f lux\n",
                 hostGuardado.c_str(), tempInterna, humRelativa, pesoColmena, luzAmbiente);
 
-  // ── RESOLUCIÓN DINÁMICA DE LA IP DEL SERVIDOR ───────────────
+  // ── RESOLUCIÓN DINÁMICA DEL SERVIDOR ───────────────────────
   if (hostGuardado == "") {
-    Serial.println("[AUTO] No hay IP guardada. Iniciando autodescubrimiento...");
+    Serial.println("[AUTO] No hay servidor configurado. Iniciando autodescubrimiento...");
     descubrirServidor();
   }
-  
-  String ipServidor = hostGuardado;
-  if (ipServidor == "") {
-    // Si aún después de escanear no se encontró nada, usar gateway como último recurso
-    ipServidor = WiFi.gatewayIP().toString();
-    Serial.println("[AUTO] Escaneo fallido. Usando IP de puerta de enlace: " + ipServidor);
-  }
 
-  // Construimos la URL completa dinámica
-  String serverUrl = "http://" + ipServidor + "/BeeStation_Sena/api/ingest.php";
+  // baseServidor() cae a la puerta de enlace si no hay host.
+  String serverUrl = urlBackend("/api/ingest.php");
   Serial.println("[HTTP] Destino: " + serverUrl);
 
   // ── Envío de Petición HTTP POST (FIRMADA) ───────────────────
@@ -968,58 +1095,71 @@ void loop() {
 // ══════════════════════════════════════════════════════════════
 //            AUTODESCUBRIMIENTO DE SERVIDOR (SUBNET SCAN)
 // ══════════════════════════════════════════════════════════════
+// ¿Responde este host con el ping de BeeStation?
+bool probarServidor(const String& host) {
+  WiFiClient c;
+  if (!c.connect(host.c_str(), 80, 200)) return false;
+  c.print(String("GET ") + rutaBackend() + "/api/ping.php HTTP/1.0\r\nHost: " + host +
+          "\r\nConnection: close\r\n\r\n");
+  String r = "";
+  unsigned long t0 = millis();
+  while (millis() - t0 < 800) {
+    while (c.available()) r += (char)c.read();
+    if (r.indexOf("BeeStation") >= 0) break;
+    if (!c.connected() && !c.available()) break;
+    delay(5);
+  }
+  c.stop();
+  return r.indexOf("BeeStation") >= 0;
+}
+
 bool descubrirServidor() {
   if (WiFi.status() != WL_CONNECTED) return false;
-  
-  IPAddress localIP = WiFi.localIP();
-  Serial.println("\n[AUTO] Iniciando escaneo de subred para encontrar servidor BeeStation...");
-  Serial.printf("[AUTO] IP Local: %s\n", localIP.toString().c_str());
+  Serial.println("\n[AUTO] Buscando servidor BeeStation...");
 
+  // 1. El host guardado, si lo hay, se comprueba primero.
+  if (hostGuardado.length() > 0) {
+    String h = hostGuardado;
+    int p = h.indexOf("//"); if (p >= 0) h = h.substring(p + 2);
+    p = h.indexOf('/');      if (p >= 0) h = h.substring(0, p);
+    p = h.indexOf(':');      if (p >= 0) h = h.substring(0, p);
+    if (probarServidor(h)) { Serial.println("[AUTO] Servidor confirmado en " + h); return true; }
+  }
+
+  // 2. Puerta de enlace (por si el servidor corre en el propio router).
+  String gw = WiFi.gatewayIP().toString();
+  if (probarServidor(gw)) {
+    hostGuardado = gw;
+    preferences.begin("beestation", false);
+    preferences.putString("host", hostGuardado);
+    preferences.end();
+    Serial.println("[AUTO] Servidor encontrado en la puerta de enlace: " + gw);
+    return true;
+  }
+
+  // 3. Barrido de la subred, como máximo cada 5 minutos: el bloqueo de
+  //    254 conexiones es caro y no debe repetirse en cada ciclo.
+  static unsigned long ultimoBarrido = 0;
+  if (ultimoBarrido != 0 && millis() - ultimoBarrido < 300000UL) return false;
+  ultimoBarrido = millis();
+
+  IPAddress localIP = WiFi.localIP();
+  Serial.printf("[AUTO] Barriendo %d.%d.%d.0/24 ...\n", localIP[0], localIP[1], localIP[2]);
   for (int i = 1; i <= 254; i++) {
+    if (i == localIP[3]) continue;
     IPAddress targetIP = localIP;
     targetIP[3] = i;
-
-    if (targetIP == localIP) continue; // No escanearse a sí mismo
-
-    WiFiClient client;
-    // Timeout ultra rápido (150ms) solo para ver si el puerto 80 responde
-    if (client.connect(targetIP, 80, 150)) {
-      // Puerto 80 abierto, probar si es nuestro servidor
-      client.print(String("GET /BeeStation_Sena/api/ping.php HTTP/1.0\r\n") +
-                   "Host: " + targetIP.toString() + "\r\n" +
-                   "Connection: close\r\n\r\n");
-      
-      unsigned long timeout = millis();
-      while (client.available() == 0) {
-        if (millis() - timeout > 500) { break; }
-        delay(1);
-      }
-      
-      String response = "";
-      while (client.available()) {
-        response += (char)client.read();
-      }
-      client.stop();
-
-      // Verificar si el JSON incluye nuestra app
-      if (response.indexOf("\"app\":\"BeeStation\"") != -1 || response.indexOf("\"app\": \"BeeStation\"") != -1) {
-        Serial.println("\n[AUTO] ¡Servidor BeeStation encontrado en " + targetIP.toString() + "!");
-        
-        // Guardar la nueva IP automáticamente en NVS
-        hostGuardado = targetIP.toString();
-        preferences.begin("beestation", false);
-        preferences.putString("host", hostGuardado);
-        preferences.end();
-        Serial.println("[AUTO] Nueva IP guardada exitosamente. Autodescubrimiento completado.");
-        return true;
-      }
+    if (probarServidor(targetIP.toString())) {
+      hostGuardado = targetIP.toString();
+      preferences.begin("beestation", false);
+      preferences.putString("host", hostGuardado);
+      preferences.end();
+      Serial.println("[AUTO] Servidor encontrado en " + hostGuardado);
+      return true;
     }
-    
-    // Feedback visual (opcional) cada 20 IPs
-    if (i % 20 == 0) Serial.print(".");
+    if (i % 40 == 0) Serial.print(".");
   }
-  
-  Serial.println("\n[AUTO] ✗ Escaneo completado. No se encontró el servidor.");
+  Serial.println("\n[AUTO] Escaneo completado. No se encontró el servidor.");
   return false;
 }
 
@@ -1248,9 +1388,13 @@ void comandoHost(String arg) {
 
   if (!esAuto) {
     IPAddress ip;
-    if (!ip.fromString(arg) || ip[0] == 0) {
-      Serial.printf("[HOST] ✗ '%s' no es una IP válida.\n", arg.c_str());
-      Serial.println("[HOST]   Ejemplo correcto: host 172.30.0.170");
+    bool esIp   = ip.fromString(arg) && ip[0] != 0;
+    bool esUrl  = arg.startsWith("http://") || arg.startsWith("https://");
+    bool esHost = arg.indexOf('.') > 0 && arg.indexOf(' ') < 0 && arg.indexOf('\n') < 0;
+    if (!esIp && !esUrl && !esHost) {
+      Serial.printf("[HOST] ✗ '%s' no es una IP, un host o una URL válida.\n", arg.c_str());
+      Serial.println("[HOST]   Ejemplos: host 192.168.1.7");
+      Serial.println("[HOST]             host https://midominio.com/BeeStation_Sena");
       Serial.println();
       return;
     }
@@ -1266,8 +1410,7 @@ void comandoHost(String arg) {
     Serial.println("[HOST] ✓ IP borrada. El nodo autodescubrirá el servidor por subred.");
   } else {
     Serial.printf("[HOST] ✓ Servidor fijado en %s\n", hostGuardado.c_str());
-    Serial.printf("[HOST]   Destino: http://%s/BeeStation_Sena/api/ingest.php\n",
-                  hostGuardado.c_str());
+    Serial.printf("[HOST]   Destino: %s\n", urlBackend("/api/ingest.php").c_str());
   }
   Serial.println();
 }
@@ -1442,8 +1585,16 @@ void comandoConfig() {
 
 void comandoScan() {
   Serial.println("[WiFi] Escaneando redes disponibles...");
+  // Ver nota en iniciarPortal(): un intento de conexion en curso hace que
+  // esp_wifi_scan_start() devuelva ESP_ERR_WIFI_STATE (-2).
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false, false);
+    delay(100);
+  }
   int n = WiFi.scanNetworks();
-  if (n == 0) {
+  if (n < 0) {
+    Serial.printf("[WiFi] ERROR: el escaneo fallo (codigo %d).\n", n);
+  } else if (n == 0) {
     Serial.println("[WiFi] No se encontraron redes WiFi.");
   } else {
     Serial.printf("[WiFi] %d redes encontradas:\n\n", n);
@@ -1480,7 +1631,7 @@ void comandoTest() {
 
   // ── Test 1: el servidor responde ──
   Serial.println("[TEST] 1/3 - Verificando acceso al servidor...");
-  String urlBase = "http://" + ipServidor + "/BeeStation_Sena/";
+  String urlBase = baseServidor() + "/";
   HTTPClient http;
   http.setReuse(false);
   http.begin(urlBase);
@@ -1499,7 +1650,7 @@ void comandoTest() {
 
   // ── Test 2: identidad del nodo y autorizacion (firma ECDSA) ──
   Serial.println("[TEST] 2/3 - Consultando la autorizacion del nodo...");
-  String urlEstado = "http://" + ipServidor + "/BeeStation_Sena/api/enroll_estado.php";
+  String urlEstado = urlBackend("/api/enroll_estado.php");
   String payloadVal = "{}";
   time_t horaVal = time(nullptr);
   if (!horaSincronizada(horaVal)) {
@@ -1874,8 +2025,7 @@ bool enviarPendientesSD() {
     }
 
     String payload = "{\"lecturas\":[" + lecturas + "]}";
-    String host = hostGuardado.length() > 0 ? hostGuardado : WiFi.gatewayIP().toString();
-    String url = "http://" + host + "/BeeStation_Sena/api/ingest.php";
+    String url = urlBackend("/api/ingest.php");
 
     HTTPClient http;
     http.setReuse(false);
@@ -2021,6 +2171,14 @@ void iniciarPortalCautivo() {
   // AP_STA y no AP: el nodo conserva la interfaz del router, de modo que
   // abrir el portal no lo deja sin red y puede volver solo a estacion.
   WiFi.mode(WIFI_AP_STA);
+
+  // Tras fallar la conexion a la red guardada, la STA sigue reintentando en
+  // segundo plano. Mientras hay un intento en curso esp_wifi_scan_start()
+  // devuelve ESP_ERR_WIFI_STATE (-2) y el portal muestra la lista vacia.
+  // Por eso se cancelan los reintentos antes de levantar el AP.
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, false);
+
   WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
 
   // El AP lleva contrasena: antes era una red abierta y cualquiera a
@@ -2051,7 +2209,22 @@ void atenderPortal() {
   String opcionesWifi = "";
   unsigned long ahora = millis();
   if (ahora - ultimoEscaneoWifi > 30000UL || redesCacheadas == 0) {
-    n = WiFi.scanNetworks();
+    // Escaneo robusto: en modo AP+STA el primer scan suele devolver 0 y, si
+    // la STA esta reintentando la red guardada, devuelve -2 (WIFI_SCAN_FAILED
+    // por ESP_ERR_WIFI_STATE). Se cancela el intento y se reintenta.
+    WiFi.scanDelete();
+    for (int intento = 0; intento < 3 && n <= 0; intento++) {
+      if (WiFi.status() != WL_CONNECTED) {
+        WiFi.disconnect(false, false);
+        delay(100);
+      }
+      n = WiFi.scanNetworks();
+      if (n <= 0) {
+        delay(1000);
+        WiFi.scanDelete();
+      }
+    }
+    if (n < 0) n = 0;
     redesCacheadas = n;
     ultimoEscaneoWifi = ahora;
     listaRedesCache = "";
