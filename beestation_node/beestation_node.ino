@@ -1544,31 +1544,32 @@ void procesarComandoSerial() {
 
   String cmd = Serial.readStringUntil('\n');
   cmd.trim();
-  cmd.toLowerCase();
+  String cmdLower = cmd;
+  cmdLower.toLowerCase();
 
-  if (cmd == "") return;
+  if (cmdLower == "") return;
 
   Serial.println(); // Línea en blanco antes de la respuesta
 
-  if (cmd == "status") {
+  if (cmdLower == "status") {
     comandoStatus();
-  } else if (cmd == "config") {
+  } else if (cmdLower == "config") {
     comandoConfig();
-  } else if (cmd.startsWith("host")) {
+  } else if (cmdLower.startsWith("host")) {
     String arg = cmd.substring(4);
     arg.trim();
     comandoHost(arg);
-  } else if (cmd.startsWith("datos")) {
+  } else if (cmdLower.startsWith("datos")) {
     String arg = cmd.substring(5);
     arg.trim();
     comandoDatos(arg);
-  } else if (cmd == "scan") {
+  } else if (cmdLower == "scan") {
     comandoScan();
-  } else if (cmd == "test") {
+  } else if (cmdLower == "test") {
     comandoTest();
-  } else if (cmd == "reset") {
+  } else if (cmdLower == "reset") {
     comandoReset();
-  } else if (cmd == "help" || cmd == "?") {
+  } else if (cmdLower == "help" || cmdLower == "?") {
     imprimirMenuAyuda();
   } else {
     Serial.printf("[CMD] Comando '%s' no reconocido. Escribe 'help' para ver opciones.\n", cmd.c_str());
