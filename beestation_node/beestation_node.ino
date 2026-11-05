@@ -1,4 +1,5 @@
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <Preferences.h>
@@ -69,6 +70,19 @@ String hostGuardado  = ""; // IP, host o URL base del servidor
 String rutaBaseGuardada = "/BeeStation_Sena"; // ruta del backend (configurable)
 int    fallosServidor   = 0;                  // fallos seguidos de conexión
 unsigned long ultimoRefrescoAlta = 0;         // refresco del código pendiente
+
+// Clientes HTTP reutilizables: plano para http:// y seguro (TLS) para https://.
+// setInsecure() acepta cualquier certificado: pragmático para IoT; en producción
+// conviene fijar la CA raíz (Let's Encrypt ISRG Root X1).
+WiFiClient _httpClientPlano;
+WiFiClientSecure _httpClientSeguro;
+WiFiClient* clienteHttp(const String& url) {
+  if (url.startsWith("https://") || url.startsWith("HTTPS://")) {
+    _httpClientSeguro.setInsecure();
+    return &_httpClientSeguro;
+  }
+  return &_httpClientPlano;
+}
 
 // ── Flag de modo de operación ─────────────────────────────────
 bool modoPortalCautivo = false;
@@ -263,21 +277,23 @@ bool sincronizarHoraDesdeServidor() {
   int barra = hp.indexOf('/');
   if (barra >= 0) hp = hp.substring(0, barra);
   int dos = hp.indexOf(':');
-  int puerto = 80;
+  int puerto = base.startsWith("https://") ? 443 : 80;
   if (dos >= 0) { puerto = hp.substring(dos + 1).toInt(); hp = hp.substring(0, dos); }
-  WiFiClient c;
-  if (!c.connect(hp.c_str(), puerto, 3000)) return false;
-  c.print(String("GET ") + rutaDeUrl(base + "/api/ping.php") + " HTTP/1.0\r\nHost: " + hp +
+  WiFiClient* c;
+  if (base.startsWith("https://")) { _httpClientSeguro.setInsecure(); c = &_httpClientSeguro; }
+  else c = &_httpClientPlano;
+  if (!c->connect(hp.c_str(), puerto, 3000)) return false;
+  c->print(String("GET ") + rutaDeUrl(base + "/api/ping.php") + " HTTP/1.0\r\nHost: " + hp +
           "\r\nConnection: close\r\n\r\n");
   time_t ep = 0;
   unsigned long t0 = millis();
   while (millis() - t0 < 4000 && ep == 0) {
-    if (!c.available()) { delay(5); if (!c.connected()) break; continue; }
-    String linea = c.readStringUntil('\n');
+    if (!c->available()) { delay(5); if (!c->connected()) break; continue; }
+    String linea = c->readStringUntil('\n');
     if (linea.startsWith("Date:")) ep = epochDesdeFecha(linea);
     else if (linea == "\r" || linea.length() == 0) break;
   }
-  c.stop();
+  c->stop();
   if (ep < 1577836800) return false;
   struct timeval tv;
   tv.tv_sec = ep; tv.tv_usec = 0;
@@ -311,7 +327,7 @@ int identEnviarAlta(const String& base) {
 
   HTTPClient http;
   http.setReuse(false);
-  http.begin(base + "/api/enroll.php");
+  http.begin(*clienteHttp(base + "/api/enroll.php"), base + "/api/enroll.php");
   http.setConnectTimeout(3000);
   http.setTimeout(8000);
   http.addHeader("Content-Type", "application/json");
@@ -336,7 +352,7 @@ bool identConsultarEstado(const String& base) {
 
   HTTPClient http;
   http.setReuse(false);
-  http.begin(url);
+  http.begin(*clienteHttp(url), url);
   http.setConnectTimeout(3000);
   http.setTimeout(6000);
   if (!identFirmarCabeceras(http, url, cuerpo)) { http.end(); return false; }
@@ -975,7 +991,7 @@ void loop() {
   // ── Envío de Petición HTTP POST (FIRMADA) ───────────────────
   HTTPClient http;
   http.setReuse(false);
-  http.begin(serverUrl);
+  http.begin(*clienteHttp(serverUrl), serverUrl);
   http.setConnectTimeout(3000);
   http.setTimeout(8000); // Timeout de 8 segundos
 
@@ -1096,20 +1112,48 @@ void loop() {
 //            AUTODESCUBRIMIENTO DE SERVIDOR (SUBNET SCAN)
 // ══════════════════════════════════════════════════════════════
 // ¿Responde este host con el ping de BeeStation?
-bool probarServidor(const String& host) {
-  WiFiClient c;
-  if (!c.connect(host.c_str(), 80, 200)) return false;
-  c.print(String("GET ") + rutaBackend() + "/api/ping.php HTTP/1.0\r\nHost: " + host +
-          "\r\nConnection: close\r\n\r\n");
+// Acepta host suelto (IP/dominio) o URL completa (http/https).
+bool probarServidor(const String& entrada) {
+  String host = entrada;
+  bool https = false;
+  int puerto = 80;
+  if (entrada.startsWith("http://") || entrada.startsWith("https://")) {
+    https = entrada.startsWith("https://");
+    puerto = https ? 443 : 80;
+    host = entrada.substring(entrada.indexOf("//") + 2);
+    int barra = host.indexOf('/');
+    if (barra >= 0) host = host.substring(0, barra);
+    int dos = host.indexOf(':');
+    if (dos >= 0) { puerto = host.substring(dos + 1).toInt(); host = host.substring(0, dos); }
+  }
+
+  WiFiClient* cli;
+  if (https) { _httpClientSeguro.setInsecure(); cli = &_httpClientSeguro; }
+  else cli = &_httpClientPlano;
+
+  if (!cli->connect(host.c_str(), puerto, 2000)) return false;
+
+  // Ruta del ping: para URL completa se usa la ruta base de esa URL.
+  String ruta = rutaBackend() + "/api/ping.php";
+  if (entrada.startsWith("http://") || entrada.startsWith("https://")) {
+    String base = entrada;
+    while (base.endsWith("/")) base.remove(base.length() - 1);
+    int corte = base.indexOf('/', base.indexOf("//") + 2);
+    String rutaBase = (corte >= 0) ? base.substring(corte) : "";
+    ruta = rutaBase + "/api/ping.php";
+  }
+
+  cli->print(String("GET ") + ruta + " HTTP/1.0\\r\\nHost: " + host +
+            "\\r\\nConnection: close\\r\\n\\r\\n");
   String r = "";
   unsigned long t0 = millis();
-  while (millis() - t0 < 800) {
-    while (c.available()) r += (char)c.read();
+  while (millis() - t0 < 1500) {
+    while (cli->available()) r += (char)cli->read();
     if (r.indexOf("BeeStation") >= 0) break;
-    if (!c.connected() && !c.available()) break;
+    if (!cli->connected() && !cli->available()) break;
     delay(5);
   }
-  c.stop();
+  cli->stop();
   return r.indexOf("BeeStation") >= 0;
 }
 
@@ -1119,11 +1163,15 @@ bool descubrirServidor() {
 
   // 1. El host guardado, si lo hay, se comprueba primero.
   if (hostGuardado.length() > 0) {
-    String h = hostGuardado;
-    int p = h.indexOf("//"); if (p >= 0) h = h.substring(p + 2);
-    p = h.indexOf('/');      if (p >= 0) h = h.substring(0, p);
-    p = h.indexOf(':');      if (p >= 0) h = h.substring(0, p);
-    if (probarServidor(h)) { Serial.println("[AUTO] Servidor confirmado en " + h); return true; }
+    if (hostGuardado.startsWith("http://") || hostGuardado.startsWith("https://")) {
+      if (probarServidor(hostGuardado)) { Serial.println("[AUTO] Servidor confirmado: " + hostGuardado); return true; }
+    } else {
+      String h = hostGuardado;
+      int p = h.indexOf("//"); if (p >= 0) h = h.substring(p + 2);
+      p = h.indexOf('/');      if (p >= 0) h = h.substring(0, p);
+      p = h.indexOf(':');      if (p >= 0) h = h.substring(0, p);
+      if (probarServidor(h)) { Serial.println("[AUTO] Servidor confirmado en " + h); return true; }
+    }
   }
 
   // 2. Puerta de enlace (por si el servidor corre en el propio router).
@@ -1135,6 +1183,31 @@ bool descubrirServidor() {
     preferences.end();
     Serial.println("[AUTO] Servidor encontrado en la puerta de enlace: " + gw);
     return true;
+  }
+
+  // 2.5. mDNS: si el servidor se anuncia como "beestation.local", se resuelve
+  // en <1 s sin escanear la subred. Requiere mDNS activo en el servidor
+  // (Avahi en Linux, Bonjour en Windows/macOS).
+  if (MDNS.begin(nombreMdns().c_str())) { /* asegura mDNS activo */ }
+  IPAddress mdnsIp = MDNS.queryHost("beestation", 2000);
+  if (mdnsIp != IPAddress(0, 0, 0, 0)) {
+    String h = mdnsIp.toString();
+    if (probarServidor(h)) {
+      hostGuardado = h;
+      preferences.begin("beestation", false);
+      preferences.putString("host", hostGuardado);
+      preferences.end();
+      Serial.println("[AUTO] Servidor encontrado por mDNS: " + h + " (beestation.local)");
+      return true;
+    }
+  }
+  Serial.println("[AUTO] mDNS sin respuesta; se intentara el escaneo de subred.");
+
+  // Si el host guardado es una URL completa (dominio público), el escaneo de
+  // subred no tiene sentido: solo se reintenta en el siguiente ciclo.
+  if (hostGuardado.startsWith("http://") || hostGuardado.startsWith("https://")) {
+    Serial.println("[AUTO] Host remoto no responde; se reintentara mas tarde.");
+    return false;
   }
 
   // 3. Barrido de la subred, como máximo cada 5 minutos: el bloqueo de
@@ -1634,7 +1707,7 @@ void comandoTest() {
   String urlBase = baseServidor() + "/";
   HTTPClient http;
   http.setReuse(false);
-  http.begin(urlBase);
+  http.begin(*clienteHttp(urlBase), urlBase);
   http.setTimeout(5000);
   int code = http.GET();
   if (code > 0) {
@@ -1657,7 +1730,7 @@ void comandoTest() {
     Serial.println("[TEST] Hora no sincronizada; se omite la consulta firmada.");
     return;
   }
-  http.begin(urlEstado);
+  http.begin(*clienteHttp(urlEstado), urlEstado);
   http.setTimeout(5000);
   if (!identFirmarCabeceras(http, urlEstado, payloadVal)) {
     Serial.println("[TEST]   x No se pudo firmar: identidad no inicializada.");
@@ -2029,9 +2102,7 @@ bool enviarPendientesSD() {
 
     HTTPClient http;
     http.setReuse(false);
-    http.begin(url);
-    http.setConnectTimeout(3000);
-    http.setTimeout(10000);
+    http.begin(*clienteHttp(url), url);
     if (!identFirmarCabeceras(http, url, payload)) {
       Serial.println("[SD] x No se pudo firmar el lote; se reintentara.");
       http.end();
