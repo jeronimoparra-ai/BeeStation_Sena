@@ -2440,8 +2440,12 @@ void atenderStatusJSON() {
   json += ",\"identidad\":{";
   json += "\"id\":\"" + identId() + "\",";
   json += "\"huella\":\"" + identHuellaClave() + "\",";
-  // El codigo de alta NO se publica en /status: esa ruta es accesible desde
-  // la LAN sin autenticacion. Solo se muestra en el portal cautivo y el serial.
+  // El codigo de alta se publica SOLO mientras el nodo no esta autorizado:
+  // es el momento en que el usuario lo necesita para vincularlo en el panel.
+  // Una vez autorizado, el codigo ya fue usado y no se expone.
+  if (!identAutorizado) {
+    json += "\"codigo_alta\":\"" + identCodigo() + "\",";
+  }
   json += "\"autorizado\":" + String(identAutorizado ? "true" : "false") + ",";
   json += "\"revocado\":" + String(identRevocado ? "true" : "false");
   json += "}";
