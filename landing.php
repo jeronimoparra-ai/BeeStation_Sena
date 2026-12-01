@@ -103,6 +103,7 @@ $anio = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->form
         <li><a href="#bs-como-funciona" data-section="bs-como-funciona">Cómo funciona</a></li>
         <li><a href="#bs-tecnologia" data-section="bs-tecnologia">Tecnología</a></li>
         <li><a href="#bs-territorio" data-section="bs-territorio">Territorio</a></li>
+        <li><a href="#bs-planes" data-section="bs-planes">Planes</a></li>
       </ul>
     </nav>
 
@@ -126,6 +127,7 @@ $anio = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->form
     <li><a href="#bs-como-funciona" data-section="bs-como-funciona">Cómo funciona</a></li>
     <li><a href="#bs-tecnologia" data-section="bs-tecnologia">Tecnología</a></li>
     <li><a href="#bs-territorio" data-section="bs-territorio">Territorio</a></li>
+    <li><a href="#bs-planes" data-section="bs-planes">Planes</a></li>
   </ul>
   <div class="bs-nav__mobile-actions">
     <a href="registro.php" class="bs-btn-ghost-full">Crear cuenta</a>
@@ -652,6 +654,310 @@ $anio = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->form
 <!-- /TERRITORIO -->
 
 
+<?php
+/**
+ * Planes BeeStation (HaaS).
+ * Datos en un solo lugar para mantener el marcado de las tarjetas consistente.
+ * Los precios son propuestas preliminares en COP; no constituyen oferta comercial.
+ * Canal comercial: datos en un solo lugar (ver $canalComercial).
+ */
+$canalComercial = [
+    'correo'         => 'comercial@beestation.co',
+    'whatsappTexto'  => '+57 300 000 0000',
+    'whatsappNumero' => '573000000000',
+    'horario'        => 'Lunes a viernes · 8:00 a 17:00',
+    'lugar'          => 'El Bagre, Antioquia',
+];
+
+// Enlace de correo con asunto y cuerpo ya redactados, para no obligar al
+// visitante a escribir todo desde cero.
+$enlaceCorreoPlan = static function (string $planNombre) use ($canalComercial): string {
+    $asunto = 'Solicitud de información — Plan ' . $planNombre;
+    $cuerpo = "Hola, me interesa el plan {$planNombre} de BeeStation.\n\n"
+            . "Apiario u organización:\n"
+            . "Municipio:\n"
+            . "Número de colmenas:\n";
+    return 'mailto:' . $canalComercial['correo']
+         . '?subject=' . rawurlencode($asunto)
+         . '&body=' . rawurlencode($cuerpo);
+};
+
+$enlaceWhatsAppPlan = static function (string $planNombre) use ($canalComercial): string {
+    $texto = "Hola, me interesa el plan {$planNombre} de BeeStation. "
+           . "¿Me cuentan disponibilidad y condiciones?";
+    return 'https://wa.me/' . $canalComercial['whatsappNumero']
+         . '?text=' . rawurlencode($texto);
+};
+
+$planesBeeStation = [
+    [
+        'slug'      => 'semilla',
+        'eyebrow'   => 'Para comenzar',
+        'nombre'    => 'Semilla',
+        'imagen'    => 'assets/img/planes/plan-semilla.webp',
+        'ancho'     => 960,
+        'alto'      => 720,
+        'alt'       => 'Tres colmenas rústicas de madera bajo la sombra de árboles en un claro de bosque',
+        'desc'      => 'Para el apiario que empieza o que quiere observar sus primeras colmenas sin sumar complejidad.',
+        'precio'    => '$48.000',
+        'capacidad' => '1 a 5 colmenas',
+        'features'  => [
+            'Seis variables por colmena: temperatura, humedad, presión, luminosidad, peso y actividad sonora.',
+            'Panel de resumen y estado de conexión del nodo.',
+            'Historial de lecturas y alertas básicas.',
+            'Vinculación de un nodo BeeStation.',
+        ],
+        'beneficio' => 'Acompañar la observación del apiario con un registro constante.',
+        'ideal'     => 'Apicultores que inician y quieren una primera lectura objetiva de sus colmenas.',
+        'extra'     => [
+            'Acompañamiento para la instalación y puesta en marcha.',
+            'Acceso al panel web desde la red local del apiario.',
+            'Capacitación inicial para consultar las lecturas.',
+        ],
+        'condiciones' => 'Cobertura y condiciones sujetas a la conectividad y ubicación del apiario. Instalación a convenir.',
+    ],
+    [
+        'slug'      => 'colmenar',
+        'eyebrow'   => 'Para producir',
+        'nombre'    => 'Colmenar',
+        'imagen'    => 'assets/img/planes/plan-colmenar.webp',
+        'ancho'     => 960,
+        'alto'      => 720,
+        'alt'       => 'Filas de colmenas azules organizadas en un huerto con árboles',
+        'desc'      => 'Para apiarios en crecimiento que necesitan seguimiento técnico y lectura histórica.',
+        'precio'    => '$42.000',
+        'capacidad' => '6 a 25 colmenas',
+        'features'  => [
+            'Todo lo incluido en Semilla.',
+            'Modo Científico y análisis de microclima.',
+            'Informes imprimibles en PDF desde el navegador.',
+            'Exportación CSV de las series de microclima.',
+        ],
+        'beneficio' => 'Comparar periodos y detectar cambios con información organizada.',
+        'ideal'     => 'Apiarios con varias colmenas que ya llevan registros y quieren analizarlos.',
+        'extra'     => [
+            'Historial ampliado de lecturas (12 meses).',
+            'Acompañamiento técnico periódico.',
+            'Revisión conjunta de las series y los informes.',
+        ],
+        'condiciones' => 'El historial ampliado aplica según la disponibilidad de almacenamiento del servidor local.',
+    ],
+    [
+        'slug'      => 'asociacion',
+        'eyebrow'   => 'Para coordinar',
+        'nombre'    => 'Asociación',
+        'imagen'    => 'assets/img/planes/plan-asociacion.webp',
+        'ancho'     => 900,
+        'alto'      => 675,
+        'alt'       => 'Varias hileras de colmenas de madera en un apiario extenso bajo árboles',
+        'desc'      => 'Para asociaciones y operaciones con varios apiarios que requieren una lectura común.',
+        'precio'    => 'Desde $35.000',
+        'capacidad' => '26 colmenas o más',
+        'features'  => [
+            'Organización por apiarios y colmenas.',
+            'Seguimiento de varios nodos.',
+            'Historial extendido y exportación por colmena.',
+            'Informes por colmena para compartir con la asociación.',
+        ],
+        'beneficio' => 'Una base común de información para decisiones colectivas.',
+        'ideal'     => 'Asociaciones y operaciones que reúnen varios apiarios y necesitan un criterio compartido.',
+        'extra'     => [
+            'Acompañamiento para que los asociados aprendan a consultar el panel.',
+            'Tarifa preferencial a medida que crece el número de colmenas.',
+            'Reportes por colmena en el formato que acuerde la asociación.',
+        ],
+        'condiciones' => 'El valor final depende del número de colmenas, de la dispersión de los apiarios y de la conectividad de cada sede.',
+    ],
+    [
+        'slug'      => 'investigacion',
+        'eyebrow'   => 'Para investigar',
+        'nombre'    => 'Investigación y Academia',
+        'imagen'    => 'assets/img/planes/plan-investigacion.webp',
+        'ancho'     => 960,
+        'alto'      => 720,
+        'alt'       => 'Técnico revisando una placa electrónica con un microscopio en un laboratorio',
+        'desc'      => 'Para proyectos académicos y de investigación que necesitan series de datos trazables.',
+        'precio'    => '$38.000',
+        'capacidad' => 'Proyectos académicos',
+        'features'  => [
+            'Series históricas y exportación CSV para análisis externo.',
+            'Valores crudos y trazabilidad de la medición.',
+            'Importación de registros desde microSD.',
+            'Etiquetado de datos reales y sintéticos.',
+        ],
+        'beneficio' => 'Datos documentados y reproducibles para el análisis científico.',
+        'ideal'     => 'Grupos de investigación, docentes y estudiantes que trabajan con datos de colmenas.',
+        'extra'     => [
+            'Acompañamiento metodológico para la captura y el análisis.',
+            'Coordinación del alcance con el equipo de BeeStation.',
+            'Condiciones académicas a convenir.',
+        ],
+        'condiciones' => 'Los datos sintéticos se identifican como tales; no se presentan como mediciones físicas reales.',
+    ],
+];
+?>
+
+<!-- ════════════════════════════════════════════════════
+     PLANES BEESTATION (HaaS)
+     ════════════════════════════════════════════════════ -->
+<section id="bs-planes" aria-labelledby="bs-planes-title">
+  <div class="bs-container">
+
+    <div class="bs-planes__header">
+      <p class="bs-tag bs-planes__tag bs-reveal">Planes BeeStation</p>
+      <h2 id="bs-planes-title" class="bs-planes__heading bs-reveal">
+        Un plan para cada<br><em>escala de apiario.</em>
+      </h2>
+      <p class="bs-planes__intro bs-reveal">
+        Propuestas de acompañamiento para observar, registrar y comprender mejor
+        las colmenas. Los valores son preliminares y se ajustan a la operación real
+        de cada apiario.
+      </p>
+    </div>
+
+    <ul class="bs-planes__grid" role="list">
+      <?php foreach ($planesBeeStation as $plan): ?>
+      <li class="bs-plan bs-reveal">
+        <figure class="bs-plan__media">
+          <img
+            class="bs-plan__img"
+            src="<?= $plan['imagen'] ?>"
+            alt="<?= $plan['alt'] ?>"
+            width="<?= $plan['ancho'] ?>"
+            height="<?= $plan['alto'] ?>"
+            loading="lazy"
+            decoding="async"
+          >
+        </figure>
+
+        <div class="bs-plan__body">
+          <p class="bs-plan__eyebrow"><?= $plan['eyebrow'] ?></p>
+          <h3 class="bs-plan__name"><?= $plan['nombre'] ?></h3>
+          <p class="bs-plan__desc"><?= $plan['desc'] ?></p>
+
+          <p class="bs-plan__price">
+            <strong><?= $plan['precio'] ?></strong>
+            <span>COP · colmena / mes</span>
+          </p>
+          <p class="bs-plan__capacity"><?= $plan['capacidad'] ?></p>
+
+          <ul class="bs-plan__features">
+            <?php foreach ($plan['features'] as $feature): ?>
+            <li><?= $feature ?></li>
+            <?php endforeach; ?>
+          </ul>
+
+          <p class="bs-plan__benefit"><strong>Beneficio:</strong> <?= $plan['beneficio'] ?></p>
+
+          <details class="bs-plan__details">
+            <summary class="bs-plan__summary">
+              <span>Conocer el plan</span>
+              <svg class="bs-plan__chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3 6l5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </summary>
+            <div class="bs-plan__panel" id="plan-<?= $plan['slug'] ?>-detalle">
+              <p class="bs-plan__ideal"><strong>Ideal para:</strong> <?= $plan['ideal'] ?></p>
+              <ul class="bs-plan__extra">
+                <?php foreach ($plan['extra'] as $item): ?>
+                <li><?= $item ?></li>
+                <?php endforeach; ?>
+              </ul>
+              <p class="bs-plan__conditions"><?= $plan['condiciones'] ?></p>
+
+              <div class="bs-plan__acciones">
+                <a
+                  class="bs-plan__accion"
+                  href="<?= htmlspecialchars($enlaceCorreoPlan($plan['nombre']), ENT_QUOTES, 'UTF-8') ?>"
+                >
+                  Solicitar información
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </a>
+                <a
+                  class="bs-plan__accion bs-plan__accion--secundaria"
+                  href="<?= htmlspecialchars($enlaceWhatsAppPlan($plan['nombre']), ENT_QUOTES, 'UTF-8') ?>"
+                  rel="noopener"
+                >
+                  Escribir por WhatsApp
+                </a>
+              </div>
+
+              <p class="bs-plan__contact">
+                La propuesta se envía por correo o WhatsApp. Esta versión no procesa pagos ni suscripciones.
+              </p>
+            </div>
+          </details>
+
+          <p class="bs-plan__note">Precio preliminar en COP</p>
+        </div>
+      </li>
+      <?php endforeach; ?>
+    </ul>
+
+    <div class="bs-planes__canal bs-reveal" id="bs-planes-contacto">
+      <div>
+        <p class="bs-planes__canal-kicker">Hablemos de tu apiario</p>
+        <h3 class="bs-planes__canal-title">Recibe una propuesta ajustada a tus colmenas</h3>
+        <p class="bs-planes__canal-desc">
+          Cuéntanos cuántas colmenas tienes y en qué municipio estás. Te respondemos
+          con el alcance, la disponibilidad y las condiciones de instalación.
+        </p>
+
+        <dl class="bs-planes__canal-datos">
+          <div>
+            <dt>Correo</dt>
+            <dd><a href="mailto:<?= $canalComercial['correo'] ?>?subject=<?= rawurlencode('Solicitud de información — Planes BeeStation') ?>"><?= $canalComercial['correo'] ?></a></dd>
+          </div>
+          <div>
+            <dt>WhatsApp</dt>
+            <dd><a href="https://wa.me/<?= $canalComercial['whatsappNumero'] ?>?text=<?= rawurlencode('Hola, quiero información sobre los planes de BeeStation.') ?>" rel="noopener"><?= $canalComercial['whatsappTexto'] ?></a></dd>
+          </div>
+          <div>
+            <dt>Atención</dt>
+            <dd><?= $canalComercial['horario'] ?></dd>
+          </div>
+          <div>
+            <dt>Ubicación</dt>
+            <dd><?= $canalComercial['lugar'] ?></dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="bs-planes__canal-acciones">
+        <a class="bs-btn-primary" href="mailto:<?= $canalComercial['correo'] ?>?subject=<?= rawurlencode('Solicitud de propuesta — BeeStation') ?>&amp;body=<?= rawurlencode("Hola, quiero una propuesta de BeeStation.\n\nApiario u organización:\nMunicipio:\nNúmero de colmenas:\nPlan de interés:\n") ?>">
+          Solicitar propuesta
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M3.5 9h11M10 4l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </a>
+        <a class="bs-planes__canal-ghost" href="https://wa.me/<?= $canalComercial['whatsappNumero'] ?>?text=<?= rawurlencode('Hola, quiero una propuesta de BeeStation para mi apiario.') ?>" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 2a8 8 0 1 1-4.1 14.9l-.4-.2-2.6.7.7-2.5-.2-.4A8 8 0 0 1 12 4zm-3 4c-.2 0-.5 0-.7.3-.3.3-.8.8-.8 1.8s.8 2 1 2.2c.1.2 1.6 2.6 4 3.5 2 .8 2.4.6 2.8.6.4 0 1.3-.5 1.5-1.1.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3l-1.5-.7c-.2-.1-.4-.1-.5.1l-.6.8c-.1.1-.3.2-.5.1a6.6 6.6 0 0 1-1.9-1.2 7.3 7.3 0 0 1-1.3-1.7c-.1-.2 0-.4.1-.5l.4-.5c.1-.2.1-.3.2-.5v-.4c0-.1-.5-1.4-.7-1.9-.2-.4-.4-.4-.6-.4H9z"/>
+          </svg>
+          Escribir por WhatsApp
+        </a>
+        <p class="bs-planes__canal-nota">
+          Sin pagos en línea. La propuesta se confirma por correo o WhatsApp.
+        </p>
+      </div>
+    </div>
+
+    <div class="bs-planes__foot">
+      <p class="bs-planes__disclaimer">
+        <strong>Nota comercial.</strong> Los precios son propuestas preliminares por
+        colmena/mes y no constituyen una oferta definitiva. La disponibilidad, el
+        alcance técnico y las condiciones de instalación se confirman con cada
+        apiario. BeeStation no procesa pagos ni suscripciones en esta versión.
+      </p>
+    </div>
+
+  </div>
+</section>
+<!-- /PLANES -->
+
+
 <!-- ════════════════════════════════════════════════════
      CTA CIERRE
      ════════════════════════════════════════════════════ -->
@@ -733,6 +1039,7 @@ $anio = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->form
           <li><a href="#bs-como-funciona">Cómo funciona</a></li>
           <li><a href="#bs-tecnologia">Tecnología y sensores</a></li>
           <li><a href="#bs-territorio">Nuestro propósito</a></li>
+          <li><a href="#bs-planes">Planes BeeStation</a></li>
         </ul>
       </div>
 
