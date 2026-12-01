@@ -341,31 +341,43 @@ function dispositivoRegistrarAlta(string $idDispositivo, string $mac, string $pe
     $codigoHash = hash('sha256', $codigo);
     $nombre = mb_substr(trim($nombre), 0, 120);
 
+    // La caducidad se calcula en PHP y se envía como DATETIME literal.
+    // No se usa DATE_ADD(NOW(), INTERVAL ? MINUTE) porque esa construcción
+    // depende de cómo el servidor infiera el tipo del parámetro dentro de un
+    // INTERVAL, y en algunas configuraciones de MySQL/MariaDB falla solo en
+    // las sentencias UPDATE. La zona horaria de PHP es America/Bogota, la
+    // misma que fija la sesión PDO ('-05:00'), así que ambos relojes coinciden.
+    $codigoExpira = date('Y-m-d H:i:s', time() + DISPOSITIVO_CODIGO_TTL_MINUTOS * 60);
+
     if ($existente) {
         // Si la clave publica cambio, el nodo es OTRO dispositivo con el
         // mismo identificador: hay que volver a autorizarlo.
         $mismaClave = hash_equals((string) $existente['huella_clave'], $huella);
         if ($mismaClave) {
+            // `ultimo_contacto` NO se toca aquí: es informativo y se actualiza
+            // aparte con dispositivoRegistrarContacto(). Incluirlo en esta
+            // sentencia hacía que un fallo en una columna meramente informativa
+            // tumbara la renovación del código de alta.
             $pdo->prepare("
                 UPDATE dispositivo
-                SET mac = ?, codigo_hash = ?, codigo_expira = DATE_ADD(NOW(), INTERVAL ? MINUTE),
-                    codigo_intentos = 0, codigo_usado = 0, ultimo_contacto = NOW(),
+                SET mac = ?, codigo_hash = ?, codigo_expira = ?,
+                    codigo_intentos = 0, codigo_usado = 0,
                     nombre = COALESCE(NULLIF(?, ''), nombre)
                 WHERE id_dispositivo = ?
-            ")->execute([$mac, $codigoHash, DISPOSITIVO_CODIGO_TTL_MINUTOS, $nombre, $existente['id_dispositivo']]);
+            ")->execute([$mac, $codigoHash, $codigoExpira, $nombre, $existente['id_dispositivo']]);
         } else {
             $pdo->prepare("
                 UPDATE dispositivo
                 SET mac = ?, clave_publica_pem = ?, huella_clave = ?,
                     estado = ?, id_colmena = NULL, id_usuario = NULL,
-                    codigo_hash = ?, codigo_expira = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                    codigo_hash = ?, codigo_expira = ?,
                     codigo_intentos = 0, codigo_usado = 0,
                     aprobado_en = NULL, revocado_en = NULL, motivo_revocacion = NULL,
-                    ultimo_contacto = NOW(), nombre = COALESCE(NULLIF(?, ''), nombre)
+                    nombre = COALESCE(NULLIF(?, ''), nombre)
                 WHERE id_dispositivo = ?
             ")->execute([
                 $mac, $pem, $huella, DISPOSITIVO_ESTADO_PENDIENTE,
-                $codigoHash, DISPOSITIVO_CODIGO_TTL_MINUTOS, $nombre,
+                $codigoHash, $codigoExpira, $nombre,
                 $existente['id_dispositivo'],
             ]);
         }
@@ -374,10 +386,10 @@ function dispositivoRegistrarAlta(string $idDispositivo, string $mac, string $pe
             INSERT INTO dispositivo
                 (identificador, mac, nombre, clave_publica_pem, huella_clave, estado,
                  codigo_hash, codigo_expira, codigo_intentos, codigo_usado, creado_en)
-            VALUES (?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 0, 0, NOW())
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NOW())
         ")->execute([
             $idDispositivo, $mac, $nombre !== '' ? $nombre : null, $pem, $huella,
-            DISPOSITIVO_ESTADO_PENDIENTE, $codigoHash, DISPOSITIVO_CODIGO_TTL_MINUTOS,
+            DISPOSITIVO_ESTADO_PENDIENTE, $codigoHash, $codigoExpira,
         ]);
     }
 

@@ -280,7 +280,7 @@ bool sincronizarHoraDesdeServidor() {
   int puerto = base.startsWith("https://") ? 443 : 80;
   if (dos >= 0) { puerto = hp.substring(dos + 1).toInt(); hp = hp.substring(0, dos); }
   WiFiClient* c;
-  if (base.startsWith("https://")) { _httpClientSeguro.setInsecure(); c = &_httpClientSeguro; }
+  if (base.startsWith("https://")) { _httpClientSeguro.setInsecure(); _httpClientSeguro.setTimeout(5000); c = &_httpClientSeguro; }
   else c = &_httpClientPlano;
   if (!c->connect(hp.c_str(), puerto, 3000)) return false;
   c->print(String("GET ") + rutaDeUrl(base + "/api/ping.php") + " HTTP/1.0\r\nHost: " + hp +
@@ -1128,10 +1128,10 @@ bool probarServidor(const String& entrada) {
   }
 
   WiFiClient* cli;
-  if (https) { _httpClientSeguro.setInsecure(); cli = &_httpClientSeguro; }
+  if (https) { _httpClientSeguro.setInsecure(); _httpClientSeguro.setTimeout(5000); cli = &_httpClientSeguro; }
   else cli = &_httpClientPlano;
 
-  if (!cli->connect(host.c_str(), puerto, 2000)) return false;
+  if (!cli->connect(host.c_str(), puerto, (puerto == 443) ? 2000 : 300)) return false;
 
   // Ruta del ping: para URL completa se usa la ruta base de esa URL.
   String ruta = rutaBackend() + "/api/ping.php";
